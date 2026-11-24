@@ -106,6 +106,21 @@ class _Fetch:
                 self.progress(self.done, self.total, ticker)
 
 
+def _settled(future, label: str) -> tuple[pd.DataFrame, str | None]:
+    """Récupère une tâche sans jamais laisser une exception tuer le scan.
+
+    Un client inattendu peut lever (bug interne, erreur de parsing, source
+    tierce). On transforme alors l'exception en motif typé, explicitement
+    classé ERREUR par `status.classify` : l'actif est traité, pas abandonné.
+    """
+    try:
+        df, err = future.result()
+        return df, err
+    except Exception as exc:  # noqa: BLE001 - isolation par tâche, contrat du moteur
+        logger.exception("[%s] téléchargement en échec", label)
+        return pd.DataFrame(), f"EXCEPTION: {type(exc).__name__}: {exc}"
+
+
 def _run(
     source: CandleSource, tasks: list[Task], workers: int, fetch: _Fetch, abort_after: int | None
 ) -> list[Task]:
@@ -123,7 +138,7 @@ def _run(
         processed: set = set()
         for fut in as_completed(futures):
             ticker, gran, _ = futures[fut]
-            df, err = fut.result()
+            df, err = _settled(fut, f"{ticker}/{gran}")
             fetch.record(ticker, gran, df, err)
             processed.add(fut)
             if abort_after and fetch.answered == 0 and fetch.refused >= abort_after:
@@ -134,7 +149,7 @@ def _run(
                     if other.cancelled():
                         leftover.append((t2, g2, c2))
                     else:                                   # déjà en vol : on garde son résultat
-                        df2, err2 = other.result()
+                        df2, err2 = _settled(other, f"{t2}/{g2}")
                         fetch.record(t2, g2, df2, err2)
                 break
     finally:
@@ -151,7 +166,11 @@ def _confirm_or_raise(source: CandleSource, tasks: list[Task], fetch: _Fetch, pa
     refused = [t for t in tasks if is_access_refusal(fetch.errors.get(t[0], {}).get(t[1]))]
     time.sleep(pause)
     for ticker, gran, count in refused[:3]:
-        df, err = source.fetch(ticker, gran, count)
+        try:
+            df, err = source.fetch(ticker, gran, count)
+        except Exception as exc:  # noqa: BLE001 - même isolation que la passe parallèle
+            logger.exception("[%s/%s] vérification en échec", ticker, gran)
+            df, err = pd.DataFrame(), f"EXCEPTION: {type(exc).__name__}: {exc}"
         fetch.record(ticker, gran, df, err, count=False)
         if not is_access_refusal(err):
             return
@@ -169,7 +188,7 @@ def _recover(source: CandleSource, tasks: list[Task], fetch: _Fetch, pause: floa
         futures = {pool.submit(source.fetch, t, g, c): (t, g) for t, g, c in retry}
         for fut in as_completed(futures):
             ticker, gran = futures[fut]
-            df, err = fut.result()
+            df, err = _settled(fut, f"{ticker}/{gran}")
             fetch.record(ticker, gran, df, err, count=False)
 
 
