@@ -25,9 +25,9 @@ ASSETS: Final[tuple[str, ...]] = (
     "US30_USD", "NAS100_USD", "DE30_EUR",
 )
 
-# Indices CFD : session avec fermeture quotidienne (ex. DAX : dernière bougie ~22h00 CET).
-# Une dernière bougie ancienne y est NORMALE hors session : « marché fermé », pas une panne.
-SESSION_BREAK_ASSETS: Final[tuple[str, ...]] = ("US30_USD", "NAS100_USD", "DE30_EUR")
+# NOTE : les pauses quotidiennes des indices CFD ne sont pas modélisées. Une bougie
+# ancienne sur ces actifs est classée DONNÉES PÉRIMÉES (anomalie explicite), jamais
+# supposée être une fermeture normale — aucun calendrier de session n'est inventé.
 
 DISPLAY_NAMES: Final[dict[str, str]] = {"DE30_EUR": "DE40"}
 
@@ -64,6 +64,8 @@ FETCH_SPECS: Final[tuple[tuple[str, int], ...]] = (
 MIN_TREND_BARS: Final[int] = 60     # historique minimal pour une tendance TF fiable
 MIN_BIAS_BARS: Final[int] = 60      # historique daily minimal pour le biais
 ADX_MIN_BARS: Final[int] = 50       # warm-up de l'ADX (EWM 14)
+BIAS_SLOPE_MIN: Final[float] = 0.05           # seuil de pente EMA50 normalisée par ATR
+BIAS_HMA_SLOPE_LOOKBACK: Final[int] = 3       # fenêtre de pente HMA20 daily
 
 # --------------------------------------------------------------------------- #
 # Trigger HMA

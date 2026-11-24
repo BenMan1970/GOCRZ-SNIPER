@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 
-from .clock import Clock
 from .config import (
     ADX_MIN_BARS,
     ADX_PERIOD,
     ADX_TREND_MIN,
+    BIAS_HMA_SLOPE_LOOKBACK,
+    BIAS_SLOPE_MIN,
     CURRENCIES,
     MIN_BIAS_BARS,
     MIN_TREND_BARS,
@@ -22,9 +23,6 @@ from .config import (
 )
 from .indicators import QuantEngine, ema, is_valid_df, swing_points
 from .levels import weekly_open
-from .logging_utils import LOGGER_NAME
-
-logger = logging.getLogger(LOGGER_NAME)
 
 
 # --------------------------------------------------------------------------- #
@@ -123,7 +121,7 @@ def _structure(high: pd.Series, low: pd.Series, price: float) -> str:
 
 
 def compute_daily_bias(
-    df_d: pd.DataFrame, df_m15: pd.DataFrame, price: float, clock: Clock
+    df_d: pd.DataFrame, df_m15: pd.DataFrame, price: float, now: datetime
 ) -> Bias | None:
     """Biais daily sur 7 votes (max 7). None si l'historique D est insuffisant.
 
@@ -159,7 +157,7 @@ def compute_daily_bias(
         detail["EMA"] = "NEUTRAL"
 
     # 3. Weekly Open (depuis le M15 : dispo dès dimanche soir)
-    wo = weekly_open(df_m15, clock.now())
+    wo = weekly_open(df_m15, now)
     if wo is None:
         detail["Weekly Open"] = "N/A"
     elif price > wo:
@@ -186,19 +184,20 @@ def compute_daily_bias(
     # 5. Pente EMA50 sur 5 jours, normalisée par l'ATR daily
     atr_d = float(QuantEngine.atr(df_d, 14).iloc[-1])
     slope = (float(ema50.iloc[-1]) - float(ema50.iloc[-6])) / atr_d if atr_d > 0 else 0.0
-    if slope > 0.05:
+    if slope > BIAS_SLOPE_MIN:
         bull += 1
         detail["Pente EMA50"] = "BULLISH"
-    elif slope < -0.05:
+    elif slope < -BIAS_SLOPE_MIN:
         bear += 1
         detail["Pente EMA50"] = "BEARISH"
     else:
         detail["Pente EMA50"] = "NEUTRAL"
 
-    # 6. Pente HMA20 daily (3 bougies)
+    # 6. Pente HMA20 daily (fenêtre centralisée dans config)
     hma = QuantEngine.hma(close, 20).dropna()
-    if len(hma) >= 4 and hma.iloc[-1] != hma.iloc[-4]:
-        if hma.iloc[-1] > hma.iloc[-4]:
+    lag = BIAS_HMA_SLOPE_LOOKBACK
+    if len(hma) >= lag + 1 and hma.iloc[-1] != hma.iloc[-1 - lag]:
+        if hma.iloc[-1] > hma.iloc[-1 - lag]:
             bull += 1
             detail["HMA20"] = "BULLISH"
         else:
@@ -270,13 +269,19 @@ def compute_adx_levels(
 ) -> tuple[int, dict[str, float | None]]:
     """Nombre de TF (H4/H1/M15) dont l'ADX dépasse le seuil, et valeurs ADX."""
     values: dict[str, float | None] = {}
+    strong = 0
     for name, df in (("H4", df_h4), ("H1", df_h1), ("M15", df_m15)):
         if not is_valid_df(df, ADX_MIN_BARS):
             values[name] = None
             continue
-        v = QuantEngine.adx(df, ADX_PERIOD).iloc[-1]
-        values[name] = None if pd.isna(v) else round(float(v), 1)
-    strong = sum(1 for v in values.values() if v is not None and v > ADX_TREND_MIN)
+        raw = QuantEngine.adx(df, ADX_PERIOD).iloc[-1]
+        if pd.isna(raw):
+            values[name] = None
+            continue
+        # Le seuil est testé sur la valeur BRUTE ; l'arrondi ne sert qu'au rendu.
+        if float(raw) > ADX_TREND_MIN:
+            strong += 1
+        values[name] = round(float(raw), 1)
     return strong, values
 
 

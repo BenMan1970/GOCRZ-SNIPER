@@ -12,7 +12,9 @@ import time
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from datetime import datetime
 
+import numpy as np
 import pandas as pd
 
 from .clock import Clock
@@ -30,7 +32,9 @@ from .config import (
     STALENESS_LIMIT_MIN,
     STRENGTH_PAIRS,
 )
-from .data.oanda import AuthenticationError, CandleSource, is_access_refusal, is_retryable
+from .data.oanda import (
+    AuthenticationError, CandleSource, is_access_refusal, is_retryable, is_server_answer,
+)
 from .indicators import QuantEngine, compute_adr, compute_adr_consumed, is_valid_df
 from .levels import classify_zone, midnight_open
 from .logging_utils import LOGGER_NAME
@@ -43,7 +47,7 @@ from .signals import (
     hma_state,
     strength_delta,
 )
-from .timeutil import killzone_at
+from .timeutil import is_weekend_closed, killzone_at
 
 logger = logging.getLogger(LOGGER_NAME)
 
@@ -68,12 +72,48 @@ class ScanOutput:
     results: list[dict[str, object]] = field(default_factory=list)
     rejects: list[tuple[str, str]] = field(default_factory=list)
     strength: dict[str, float] = field(default_factory=dict)
+    strength_error: str = ""      # dégradation globale de la force devise, explicitement visible
 
 
 # --------------------------------------------------------------------------- #
 # Téléchargement
 # --------------------------------------------------------------------------- #
 Task = tuple[str, str, int]          # (actif, granularité OANDA, nombre de bougies)
+
+
+_OHLC = ("open", "high", "low", "close")
+
+
+def _validate_frame(
+    df: pd.DataFrame | None, now: datetime
+) -> tuple[pd.DataFrame | None, str | None]:
+    """Contrat d'ingestion : une bougie invalide devient un motif typé, jamais un vote neutre."""
+    if not is_valid_df(df):
+        return None, "INVALID_DATA: aucune bougie complète"
+    missing = [c for c in _OHLC if c not in df.columns]
+    if missing:
+        return None, f"INVALID_DATA: colonnes manquantes {missing}"
+    idx = df.index
+    if not isinstance(idx, pd.DatetimeIndex):
+        return None, "INVALID_DATA: index non temporel"
+    if idx.tz is None:
+        return None, "INVALID_DATA: index sans fuseau horaire"
+    if not idx.is_monotonic_increasing:
+        return None, "INVALID_DATA: index non trié"
+    if idx.has_duplicates:
+        return None, "INVALID_DATA: horodatages dupliqués"
+    if idx.max() > now + pd.Timedelta(minutes=1):
+        return None, "INVALID_DATA: bougie future"
+    try:
+        values = df.loc[:, list(_OHLC)].to_numpy(dtype=np.float64)
+    except (TypeError, ValueError):
+        return None, "INVALID_DATA: valeurs non numériques"
+    if not np.isfinite(values).all():
+        return None, "INVALID_DATA: NaN ou valeur infinie"
+    o, h, l, c = (values[:, i] for i in range(4))
+    if (h < l).any() or (h < np.maximum(o, c)).any() or (l > np.minimum(o, c)).any():
+        return None, "INVALID_DATA: OHLC incohérent"
+    return df, None
 
 
 @dataclass
@@ -84,26 +124,32 @@ class _Fetch:
     errors: dict[str, dict[str, str]]
     total: int
     progress: Progress | None
+    now: datetime
     done: int = 0
-    answered: int = 0          # réponses du serveur autres qu'un refus d'accès
+    answered: int = 0          # réponses serveur (hors refus d'accès et hors pannes locales)
     refused: int = 0           # refus d'accès (401/403)
     first_refusal: str = ""
 
     def record(self, ticker: str, gran: str, df: pd.DataFrame, err: str | None, count: bool = True) -> None:
-        self.frames.setdefault(ticker, {})[gran] = df if is_valid_df(df) else None
-        if err:
-            self.errors.setdefault(ticker, {})[gran] = err
+        # Une erreur déclarée prévaut toujours sur des données partielles éventuelles.
+        validated, effective_err = (None, err) if err else _validate_frame(df, self.now)
+        self.frames.setdefault(ticker, {})[gran] = validated
+        if effective_err:
+            self.errors.setdefault(ticker, {})[gran] = effective_err
         else:
             self.errors.get(ticker, {}).pop(gran, None)
-        if is_access_refusal(err):
+        if is_access_refusal(effective_err):
             self.refused += 1
-            self.first_refusal = self.first_refusal or str(err)
-        else:
+            self.first_refusal = self.first_refusal or str(effective_err)
+        elif is_server_answer(effective_err):
             self.answered += 1
         if count:
             self.done += 1
             if self.progress:
-                self.progress(self.done, self.total, ticker)
+                try:                       # un widget ne doit jamais tuer le scan
+                    self.progress(self.done, self.total, ticker)
+                except Exception:          # noqa: BLE001
+                    logger.exception("callback de progression en échec")
 
 
 def _settled(future, label: str) -> tuple[pd.DataFrame, str | None]:
@@ -172,7 +218,7 @@ def _confirm_or_raise(source: CandleSource, tasks: list[Task], fetch: _Fetch, pa
             logger.exception("[%s/%s] vérification en échec", ticker, gran)
             df, err = pd.DataFrame(), f"EXCEPTION: {type(exc).__name__}: {exc}"
         fetch.record(ticker, gran, df, err, count=False)
-        if not is_access_refusal(err):
+        if is_server_answer(err):
             return
     raise AuthenticationError(fetch.first_refusal)
 
@@ -195,6 +241,7 @@ def _recover(source: CandleSource, tasks: list[Task], fetch: _Fetch, pause: floa
 def fetch_universe(
     source: CandleSource,
     assets: Iterable[str],
+    now: datetime,
     progress: Progress | None = None,
     max_workers: int = FETCH_WORKERS,
     recovery_pause: float = RECOVERY_PAUSE_S,
@@ -212,7 +259,7 @@ def fetch_universe(
     asset_set = {t[0] for t in tasks}
     tasks += [(p, "H1", counts["H1"]) for p in STRENGTH_PAIRS if p not in asset_set]
 
-    fetch = _Fetch({}, {}, len(tasks), progress)
+    fetch = _Fetch({}, {}, len(tasks), progress, now)
     leftover = _run(source, tasks, max_workers, fetch, AUTH_ABORT_THRESHOLD)
     if leftover or (fetch.answered == 0 and fetch.refused):
         _confirm_or_raise(source, tasks, fetch, recovery_pause)
@@ -228,31 +275,33 @@ def analyze_asset(
     ticker: str,
     frames: Frames,
     fetch_errors: dict[str, str],
-    clock: Clock,
+    now: datetime,
     strength_scores: dict[str, float],
 ) -> tuple[dict[str, object] | None, str | None]:
-    """Retourne (signal, None) ou (None, motif de rejet)."""
+    """Retourne (signal, None) ou (None, motif de rejet). `now` est capturé une seule fois."""
     df_m15, df_d = frames.get("M15"), frames.get("D")
     for gran, df in (("M15", df_m15), ("D", df_d)):
         if df is None:
             return None, f"FETCH_{gran}: {fetch_errors.get(gran, 'données absentes')}"
 
-    now = clock.now()
+    if is_weekend_closed(now):
+        return None, "MARKET_CLOSED: marché fermé (vendredi 17h -> dimanche 17h NY)"
+
     age_min = (now - df_m15.index[-1]).total_seconds() / 60.0
     if age_min > STALENESS_LIMIT_MIN:
         return None, f"STALE_DATA: dernière bougie M15 il y a {age_min:.0f} min"
 
     price = float(df_m15["close"].iloc[-1])
-    bias = compute_daily_bias(df_d, df_m15, price, clock)
+    bias = compute_daily_bias(df_d, df_m15, price, now)
     if bias is None:
         return None, f"INSUFFICIENT_DATA: D = {len(df_d)} barres (< {MIN_BIAS_BARS})"
 
     hma = QuantEngine.hma(df_m15["close"], HMA_PERIOD)
     if hma.isna().iloc[-5:].any():
-        return None, "HMA_NAN: historique M15 insuffisant"
+        return None, "INSUFFICIENT_DATA: HMA - historique M15 insuffisant"
     state = hma_state(hma)
     if state is None:
-        return None, "HMA_NAN: pente indéterminée"
+        return None, "INSUFFICIENT_DATA: HMA - pente indéterminée"
 
     is_bull = state.direction > 0
     hma_now = float(hma.iloc[-1])
@@ -261,16 +310,20 @@ def analyze_asset(
     gap = (hma_now - price) if is_bull else (price - hma_now)
     atr_m15 = float(QuantEngine.atr(df_m15, 14).iloc[-1])
     atr_ok = pd.notna(atr_m15) and atr_m15 > 0
-    gap_atr = round(gap / atr_m15, 2) if atr_ok else None
+    raw_gap_atr = gap / atr_m15 if atr_ok else None
+    gap_atr = round(raw_gap_atr, 2) if raw_gap_atr is not None else None
     hma_pullback = False
-    if gap >= 0:
+    if gap > 0:                                  # égalité : prix sur la HMA, pas un pullback
         tolerance = HMA_PRICE_TOLERANCE_ATR * atr_m15 if atr_ok else 0.0
         if tolerance > 0 and gap <= tolerance:
             hma_pullback = True                  # pullback sur la HMA : accepté, signalé
         else:
             code = "PRICE_BELOW_HMA_ON_BULL" if is_bull else "PRICE_ABOVE_HMA_ON_BEAR"
-            sign = "<=" if is_bull else ">="
-            detail = f" (écart {gap_atr} ATR > {HMA_PRICE_TOLERANCE_ATR})" if atr_ok else ""
+            sign = "<" if is_bull else ">"      # rejet strict au-delà de la tolérance
+            detail = (
+                f" (écart {raw_gap_atr:.3f} ATR > {HMA_PRICE_TOLERANCE_ATR})"
+                if raw_gap_atr is not None else ""
+            )
             return None, f"{code}: prix {price:.5g} {sign} HMA {hma_now:.5g}{detail}"
 
     if bias.direction == state.direction:
@@ -287,10 +340,11 @@ def analyze_asset(
         state.bars_since_flip is not None and state.bars_since_flip <= HMA_FLIP_LOOKBACK
     )
     mins_ago: int | None = None
-    flip_time: pd.Timestamp | None = None
+    flip_close: pd.Timestamp | None = None
     if is_flip:
         flip_time = df_m15.index[state.flip_pos]
-        mins_ago = max(0, int((now - (flip_time + _M15)).total_seconds() // 60))
+        flip_close = flip_time + _M15         # convention unique : clôture de la bougie de flip
+        mins_ago = max(0, int((now - flip_close).total_seconds() // 60))
     elif not CONTINUATION_ENABLED:
         return None, f"NO_HMA_FLIP: aucun flip dans les {HMA_FLIP_LOOKBACK} dernières bougies"
     elif alignment != ALIGNED or not zone.favorable(is_bull):
@@ -306,7 +360,7 @@ def analyze_asset(
     delta = strength_delta(ticker, strength_scores) if strength_scores else None
     adr = compute_adr(df_d)
     adr_value = None if pd.isna(adr) else adr
-    adr_consumed = compute_adr_consumed(df_m15, adr_value, clock)
+    adr_consumed = compute_adr_consumed(df_m15, adr_value, now)
 
     scored = compute_score(
         is_bull=is_bull,
@@ -322,7 +376,7 @@ def analyze_asset(
     )
 
     data_issues = [
-        f"{tf} ({len(frames[g]) if frames.get(g) is not None else 0} barres)"
+        f"{tf} ({len(frames.get(g)) if frames.get(g) is not None else 0} barres)"
         for g, tf in GRAN_TO_TF.items()
         if not is_valid_df(frames.get(g), MIN_TREND_BARS)
     ]
@@ -332,7 +386,7 @@ def analyze_asset(
         "is_bull": is_bull,
         "signal_type": FLIP if is_flip else CONTINUATION,
         "mins_ago": mins_ago,
-        "killzone": killzone_at(flip_time.to_pydatetime()) if flip_time is not None else "",
+        "killzone": killzone_at(flip_close.to_pydatetime()) if flip_close is not None else "",
         "hma_pullback": hma_pullback,
         "hma_gap_atr": gap_atr,
         "bias": bias.label,
@@ -373,17 +427,23 @@ def run_scan(
         if progress:
             progress(done, total, ticker)
 
-    frames, errors = fetch_universe(source, assets, fetch_progress, max_workers, recovery_pause)
+    now = clock.now()                 # instant de référence UNIQUE pour tout le scan
+    frames, errors = fetch_universe(source, assets, now, fetch_progress, max_workers, recovery_pause)
 
-    strength = compute_currency_strength(
-        {p: frames.get(p, {}).get("H1") for p in STRENGTH_PAIRS}
-    )
+    try:
+        strength = compute_currency_strength(
+            {p: frames.get(p, {}).get("H1") for p in STRENGTH_PAIRS}
+        )
+        strength_error = ""
+    except Exception as exc:          # noqa: BLE001 - la force ne doit pas tuer les 32 actifs
+        logger.exception("force devise indisponible")
+        strength, strength_error = {}, f"EXCEPTION: {type(exc).__name__}: {exc}"
 
-    out = ScanOutput(strength=strength)
+    out = ScanOutput(strength=strength, strength_error=strength_error)
     for i, ticker in enumerate(assets, start=1):
         try:
             signal, reason = analyze_asset(
-                ticker, frames.get(ticker, {}), errors.get(ticker, {}), clock, strength
+                ticker, frames.get(ticker, {}), errors.get(ticker, {}), now, strength
             )
         except Exception as exc:  # noqa: BLE001 - un actif ne doit jamais tuer le scan
             logger.exception("[%s] analyse en échec", ticker)
@@ -393,5 +453,8 @@ def run_scan(
         else:
             out.rejects.append((ticker, reason or "NO_RESULT"))
         if progress:
-            progress(n_fetch + i, total, ticker)
+            try:
+                progress(n_fetch + i, total, ticker)
+            except Exception:          # noqa: BLE001
+                logger.exception("callback de progression en échec")
     return out

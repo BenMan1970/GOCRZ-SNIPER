@@ -62,6 +62,24 @@ def is_retryable(error: str | None) -> bool:
     return bool(error) and error.startswith(_RETRYABLE)
 
 
+# Pannes LOCALES : aucune réponse HTTP n'a été reçue. Elles ne peuvent pas
+# servir de preuve que le token est valide, ni être comptées comme "réponse".
+_LOCAL_FAILURES = ("TIMEOUT", "NETWORK_ERROR", "EXCEPTION")
+
+
+def is_local_failure(error: str | None) -> bool:
+    return bool(error) and error.startswith(_LOCAL_FAILURES)
+
+
+def is_server_answer(error: str | None) -> bool:
+    """Vrai si une réponse exploitable du serveur a été obtenue (hors 401/403)."""
+    if not error:
+        return True
+    if is_access_refusal(error) or is_local_failure(error):
+        return False
+    return True
+
+
 class CandleSource(Protocol):
     def fetch(
         self, instrument: str, granularity: str, count: int

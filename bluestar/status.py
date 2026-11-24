@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from .config import SESSION_BREAK_ASSETS
 from .timeutil import is_weekend_closed
 
 SIGNAL = "SIGNAL"
@@ -21,7 +20,6 @@ FILTER_PREFIXES = (
     "NO_HMA_FLIP",
     "PRICE_BELOW_HMA_ON_BULL",
     "PRICE_ABOVE_HMA_ON_BEAR",
-    "HMA_NAN",
 )
 
 
@@ -30,6 +28,8 @@ def classify(reason: str | None, now: datetime, ticker: str | None = None) -> st
         return SIGNAL
     if reason == "NO_RESULT":
         return ERROR
+    if reason.startswith("MARKET_CLOSED"):
+        return CLOSED
     # Codes typés possiblement enveloppés ("FETCH_M15: INSTRUMENT_UNAVAILABLE: ...").
     if "INSTRUMENT_UNAVAILABLE" in reason:
         return UNAVAILABLE
@@ -38,10 +38,10 @@ def classify(reason: str | None, now: datetime, ticker: str | None = None) -> st
     if reason.startswith("INSUFFICIENT_DATA"):
         return INSUFFICIENT
     if "STALE_DATA" in reason:
-        # Week-end, ou indice hors session : marché fermé. Pour une paire FX/métal en
-        # semaine, c'est au contraire une vraie anomalie de données.
-        closed = is_weekend_closed(now) or ticker in SESSION_BREAK_ASSETS
-        return CLOSED if closed else STALE
+        # Seul le week-end est modélisé comme fermeture certaine. Une donnée périmée
+        # sur un indice en pleine séance reste une anomalie explicite (STALE), jamais
+        # une fermeture supposée.
+        return CLOSED if is_weekend_closed(now) else STALE
     if reason.startswith(FILTER_PREFIXES):
         return FILTERED
     # Tout le reste (BAD_REQUEST, TOKEN, FETCH_*, EXCEPTION, réseau...) = erreur

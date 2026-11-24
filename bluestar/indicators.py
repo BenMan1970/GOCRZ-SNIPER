@@ -8,17 +8,13 @@ utilisées ailleurs dans le projet.
 
 from __future__ import annotations
 
-import logging
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
-from .clock import Clock
-from .logging_utils import LOGGER_NAME
 from .timeutil import trading_day_start
-
-logger = logging.getLogger(LOGGER_NAME)
 
 
 def is_valid_df(df: pd.DataFrame | None, min_rows: int = 1) -> bool:
@@ -93,7 +89,9 @@ class QuantEngine:
 
         out = pd.Series(np.nan, index=series.index, dtype=float)
         flat = avg_loss == 0
-        out[flat] = 100.0
+        no_move = flat & (avg_gain == 0)          # série parfaitement plate : neutre, pas haussier
+        out[no_move] = 50.0
+        out[flat & ~no_move] = 100.0
         valid = ~flat & avg_loss.notna() & avg_gain.notna()
         out[valid] = 100 - (100 / (1 + avg_gain[valid] / avg_loss[valid]))
         return out
@@ -124,17 +122,18 @@ def compute_adr(df_d: pd.DataFrame, period: int = 14) -> float:
 
 
 def compute_adr_consumed(
-    df_m15: pd.DataFrame, adr_value: float | None, clock: Clock
+    df_m15: pd.DataFrame, adr_value: float | None, now: datetime
 ) -> float | None:
     """% du ADR déjà parcouru depuis l'ouverture du jour de trading (17:00 NY).
 
-    Valeur non plafonnée : 130 % signifie que le range du jour dépasse l'ADR de 30 %.
+    Valeur brute non plafonnée et NON arrondie : le seuil de malus (70 %) doit
+    être comparé sur la valeur exacte. L'arrondi est réservé à l'affichage.
     """
     if not is_valid_df(df_m15) or adr_value is None or not adr_value > 0:
         return None
-    start = trading_day_start(clock.now())
+    start = trading_day_start(now)
     bars = df_m15[df_m15.index >= start]
     if bars.empty:
         return None
     day_range = float(bars["high"].max() - bars["low"].min())
-    return round(day_range / adr_value * 100.0, 1)
+    return day_range / adr_value * 100.0

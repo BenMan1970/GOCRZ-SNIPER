@@ -203,7 +203,7 @@ Score sur **100**, borné à [0 ; 100]. Grades : A+ ≥85 · A ≥70 · B+ ≥55
 
 **Côté de la HMA.** Le prix doit être du bon côté de la HMA 20. Un écart ≤ {HMA_PRICE_TOLERANCE_ATR:g} ATR M15 est toléré (chip PULLBACK HMA) ; au-delà, rejet avec l'écart en ATR.
 
-**Biais daily** : 7 votes (structure ±2, EMA 21/50, Weekly Open, clôture J-1, pente EMA50, pente HMA20). Directionnel à ≥3 votes et majorité stricte ; STRONG à ≥5. Une structure cassée interdit seulement de continuer dans le sens cassé.
+**Biais daily** : 7 points sur 6 critères (structure ±2, EMA 21/50, Weekly Open, clôture J-1, pente EMA50, pente HMA20). Directionnel à ≥3 points et majorité stricte ; STRONG à ≥5. Une structure cassée interdit seulement de continuer dans le sens cassé.
 
 **Tendance MTF** : une seule définition pour M, W, D, 4H, 1H, 15m (vote de 5 critères : close/EMA50, EMA21/50, EMA9/21, RSI, MACD).
 """
@@ -368,6 +368,11 @@ def main() -> None:
 
     # ----- Résultats : persistants, les filtres ci-dessus n'imposent AUCUN rescan -----
     output: ScanOutput = scan["output"]
+    if output.strength_error:
+        st.warning(
+            f"⚠️ Force devise indisponible ({_safe_md(output.strength_error)}) : "
+            "le score a été renormalisé sur 90 points pour tous les actifs."
+        )
     scanned_at: datetime = scan["at"]
     now = clock.now(UTC)
     age_min = (now - scanned_at).total_seconds() / 60.0
