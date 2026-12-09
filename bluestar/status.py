@@ -8,6 +8,7 @@ from .timeutil import is_weekend_closed
 
 SIGNAL = "SIGNAL"
 FILTERED = "FILTRÉ"
+FORMING = "SETUP EN FORMATION"
 STALE = "DONNÉES PÉRIMÉES"
 CLOSED = "MARCHÉ FERMÉ"
 UNAVAILABLE = "INDISPONIBLE"
@@ -42,6 +43,8 @@ def classify(reason: str | None, now: datetime, ticker: str | None = None) -> st
         # sur un indice en pleine séance reste une anomalie explicite (STALE), jamais
         # une fermeture supposée.
         return CLOSED if is_weekend_closed(now) else STALE
+    if reason.startswith("SETUP_FORMING"):
+        return FORMING
     if reason.startswith(FILTER_PREFIXES):
         return FILTERED
     # Tout le reste (BAD_REQUEST, TOKEN, FETCH_*, EXCEPTION, réseau...) = erreur

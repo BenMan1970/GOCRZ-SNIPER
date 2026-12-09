@@ -77,6 +77,16 @@ CONTINUATION_ENABLED: Final[bool] = True    # setups sans flip récent (tendance
 # 2 pips d'une HMA descendante n'est pas un rejet, c'est un pullback sur la HMA.
 HMA_PRICE_TOLERANCE_ATR: Final[float] = 0.25
 
+# Zone Premium/Discount.
+# - ZONE_EXTREMES_OVERRIDE_REF : un prix hors du range de la veille est EXT LOW / EXT HIGH
+#   quelle que soit la position du midnight open (sinon un prix SOUS le PDL mais au-dessus du
+#   midnight open était classé PREMIUM, et un prix AU-DESSUS du PDH mais sous le MO, DISCOUNT).
+# - ZONE_FAVORABLE_MODE : "MO" = seul le midnight open décide (ancien comportement) ;
+#   "MO_OR_D1" = zone favorable si le midnight open OU la moitié du range D-1 le permet
+#   (achat sous le MO ou dans la moitié basse du range de la veille ; vente à l'inverse).
+ZONE_EXTREMES_OVERRIDE_REF: Final[bool] = True
+ZONE_FAVORABLE_MODE: Final[str] = "MO_OR_D1"
+
 FRESHNESS_CHOICES: Final[tuple[int, ...]] = (15, 30, 45)
 DEFAULT_FRESHNESS_MIN: Final[int] = 30
 STALENESS_LIMIT_MIN: Final[int] = 45        # dernière bougie M15 plus vieille => rejet

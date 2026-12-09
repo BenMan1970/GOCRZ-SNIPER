@@ -35,7 +35,7 @@ from ..config import (
 from ..data.oanda import AuthenticationError, OandaSource, TokenBucket, redact
 from ..engine import ScanOutput, run_scan
 from ..logging_utils import register_secret
-from ..status import CLOSED, FILTERED, SIGNAL, classify
+from ..status import CLOSED, FILTERED, FORMING, SIGNAL, classify
 from ..timeutil import get_current_killzone
 from .render import (
     _html,
@@ -190,7 +190,7 @@ def _grid_markdown() -> str:
 |---|---|---|
 | **Trigger HMA** | {w['Trigger']} pts | flip ≤15 min = 30 · ≤30 min = 20 · ≤45 min = 10 · plus ancien ou continuation = 0 |
 | **MTF** | {w['MTF']} pts | ≥80 % = 25 · ≥65 % = 18 · ≥50 % = 10 · aligné <50 % = 5 · contre-MTF = 0 |
-| **Zone** | {w['Zone']} pts | LONG en DISCOUNT/EXT LOW, SHORT en PREMIUM/EXT HIGH = {w['Zone']} · sinon 0 |
+| **Zone** | {w['Zone']} pts | LONG en DISCOUNT/EXT LOW (ou moitié basse du range D-1), SHORT en PREMIUM/EXT HIGH (ou moitié haute) = {w['Zone']} · sinon 0 |
 | **Biais daily** | {w['Bias']} pts | aligné fort = {BIAS_POINTS['STRONG']} · aligné = {BIAS_POINTS['NORMAL']} · neutre ou contraire = 0 |
 | **Force devise** | {w['Force']} pts | Δ favorable ≥5 = 10 · ≥3 = 7 · ≥1,5 = 4 (indisponible pour métaux/indices : score renormalisé) |
 | **ADX** | {w['ADX']} pts | nb de TF (H4·H1·M15) avec ADX > {ADX_TREND_MIN:g} : 3 = {ADX_POINTS[3]} · 2 = {ADX_POINTS[2]} · 1 = {ADX_POINTS[1]} · non crédité si COUNTER |
@@ -255,8 +255,9 @@ def _debug_frame(results: list[dict[str, object]]) -> pd.DataFrame:
 
 def _coverage(status_rows: list[dict[str, str]]) -> tuple[int, list[dict[str, str]]]:
     """(actifs réellement analysés, actifs non analysés). Analysé = signal ou filtre métier."""
-    analysed = [r for r in status_rows if r["Statut"] in (SIGNAL, FILTERED)]
-    return len(analysed), [r for r in status_rows if r["Statut"] not in (SIGNAL, FILTERED)]
+    done = (SIGNAL, FILTERED, FORMING)
+    analysed = [r for r in status_rows if r["Statut"] in done]
+    return len(analysed), [r for r in status_rows if r["Statut"] not in done]
 
 
 def _short_status(row: dict[str, str]) -> str:
@@ -406,6 +407,17 @@ def main() -> None:
     counts_txt = " · ".join(f"{k}: {v}" for k, v in sorted(counts.items()))
     with st.expander(f"🩺 État du scan — {counts_txt}", expanded=not output.results):
         st.dataframe(pd.DataFrame(status_rows), hide_index=True, width="stretch")
+
+    forming = [r for r in status_rows if r["Statut"] == FORMING]
+    if forming:
+        st.markdown(f"#### 👁 Setups en formation ({len(forming)})")
+        st.caption(
+            "Biais daily directionnel + zone favorable, mais la HMA M15 n'a pas (encore) tourné "
+            "dans le sens du biais. Pas un signal : à surveiller jusqu'au flip."
+        )
+        st.dataframe(
+            pd.DataFrame(forming).drop(columns=["Statut"]), hide_index=True, width="stretch"
+        )
 
     if not output.results:
         st.warning("**Aucun signal valide détecté** sur cette session.")

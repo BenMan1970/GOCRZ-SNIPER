@@ -413,6 +413,12 @@ def table_html(df: pd.DataFrame) -> str:
             chips += _chip("COUNTER", "#fb7185", ICON_ALERT)
         elif row["alignment"] == "NEUTRAL":
             chips += _chip("BIAIS NEUTRE", "#91a4bf")
+        if row.get("zone_via_d1"):
+            side = "bas" if is_bull else "haut"
+            chips += (
+                f'<span title="Zone favorable grâce à la moitié {side} du range D-1 '
+                f'(le midnight open ne la qualifie pas)">{_chip("RANGE D-1", "#38bdf8")}</span>'
+            )
         if row.get("hma_pullback"):
             gap_atr = row.get("hma_gap_atr")
             tip = f"Prix à {gap_atr} ATR du mauvais côté de la HMA (toléré)"

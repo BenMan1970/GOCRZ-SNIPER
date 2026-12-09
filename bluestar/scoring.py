@@ -74,6 +74,7 @@ def compute_score(
     strength_delta: float | None,
     adx_strong_count: int,
     adr_consumed: float | None,
+    adx_available: int = 3,
 ) -> ScoreResult:
     earned: dict[str, int] = {}
 
@@ -105,7 +106,11 @@ def compute_score(
 
     # L'ADX (sans direction) mesure la force de la tendance en cours : pour un signal
     # COUNTER c'est la force de la tendance qu'il combat, donc aucun crédit.
-    earned["ADX"] = 0 if alignment == COUNTER else ADX_POINTS[max(0, min(3, adx_strong_count))]
+    # Un timeframe sans ADX calculable (données absentes/invalides) ne doit pas valoir 0 point
+    # « mérité » : son plafond sort du dénominateur, comme pour la force devise.
+    n_adx = max(0, min(3, adx_available))
+    available -= SCORE_WEIGHTS["ADX"] - ADX_POINTS[n_adx]
+    earned["ADX"] = 0 if alignment == COUNTER else ADX_POINTS[max(0, min(n_adx, adx_strong_count))]
 
     base = round(sum(earned.values()) / available * 100)
     malus: dict[str, int] = {}

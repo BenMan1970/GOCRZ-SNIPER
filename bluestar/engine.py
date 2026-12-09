@@ -306,6 +306,19 @@ def analyze_asset(
     is_bull = state.direction > 0
     hma_now = float(hma.iloc[-1])
 
+    if bias.direction == state.direction:
+        alignment = ALIGNED
+    elif bias.direction == 0:
+        alignment = NEUTRAL
+    else:
+        alignment = COUNTER
+
+    pdh, pdl = float(df_d["high"].iloc[-1]), float(df_d["low"].iloc[-1])
+    zone = classify_zone(price, midnight_open(df_m15, now), pdh, pdl)
+    bias_bull = bias.direction > 0
+    # Setup « biais + zone favorable » dont la HMA M15 n'a pas (encore) tourné dans le sens du biais.
+    bias_zone_ok = bias.direction != 0 and zone.favorable(bias_bull)
+
     # Côté du prix vs HMA. gap > 0 : prix du MAUVAIS côté (distance en prix).
     gap = (hma_now - price) if is_bull else (price - hma_now)
     atr_m15 = float(QuantEngine.atr(df_m15, 14).iloc[-1])
@@ -324,17 +337,33 @@ def analyze_asset(
                 f" (écart {raw_gap_atr:.3f} ATR > {HMA_PRICE_TOLERANCE_ATR})"
                 if raw_gap_atr is not None else ""
             )
+            if bias_zone_ok:
+                # Biais directionnel + zone favorable : le setup existe, seule la HMA M15 n'est pas
+                # (encore) cohérente avec le prix. Deux cas, tous deux à SURVEILLER (jamais rejet muet) :
+                #  - HMA dans le sens du biais, prix repassé du mauvais côté -> attendre le retour ;
+                #  - HMA encore contre le biais, prix déjà du côté du biais -> flip imminent possible.
+                side = "ACHAT" if bias_bull else "VENTE"
+                todo = (
+                    "attendre le retour du bon côté de la HMA" if alignment == ALIGNED
+                    else f"HMA M15 encore {'baissière' if bias_bull else 'haussière'} mais prix déjà "
+                         f"du côté du biais : flip {'haussier' if bias_bull else 'baissier'} à surveiller"
+                )
+                return None, (
+                    f"SETUP_FORMING: {side} — biais {bias.label}, zone {zone.label}, "
+                    f"prix {sign} HMA M15{detail} : {todo}"
+                )
             return None, f"{code}: prix {price:.5g} {sign} HMA {hma_now:.5g}{detail}"
 
-    if bias.direction == state.direction:
-        alignment = ALIGNED
-    elif bias.direction == 0:
-        alignment = NEUTRAL
-    else:
-        alignment = COUNTER
-
-    pdh, pdl = float(df_d["high"].iloc[-1]), float(df_d["low"].iloc[-1])
-    zone = classify_zone(price, midnight_open(df_m15, now), pdh, pdl)
+    if alignment == COUNTER and bias_zone_ok:
+        # Ex. biais ACHAT, prix en DISCOUNT, HMA M15 encore baissière = repli en cours dans la zone
+        # d'achat. Ce n'est PAS un short contre-biais à noter -20 (et masquer) : c'est un achat en
+        # formation, à surveiller jusqu'au flip haussier de la HMA.
+        wait = "haussier" if bias_bull else "baissier"
+        return None, (
+            f"SETUP_FORMING: {'ACHAT' if bias_bull else 'VENTE'} — biais {bias.label}, "
+            f"zone {zone.label}, HMA M15 encore {'baissière' if bias_bull else 'haussière'} : "
+            f"attendre le flip {wait}"
+        )
 
     is_flip = (
         state.bars_since_flip is not None and state.bars_since_flip <= HMA_FLIP_LOOKBACK
@@ -372,14 +401,20 @@ def analyze_asset(
         bias_strong=bias.is_strong,
         strength_delta=delta,
         adx_strong_count=adx_count,
+        adx_available=sum(v is not None for v in adx_values.values()),
         adr_consumed=adr_consumed,
     )
 
-    data_issues = [
-        f"{tf} ({len(frames.get(g)) if frames.get(g) is not None else 0} barres)"
-        for g, tf in GRAN_TO_TF.items()
-        if not is_valid_df(frames.get(g), MIN_TREND_BARS)
-    ]
+    data_issues = []
+    for g, tf in GRAN_TO_TF.items():
+        frame = frames.get(g)
+        if is_valid_df(frame, MIN_TREND_BARS):
+            continue
+        reason = fetch_errors.get(g)          # motif réel (réseau, 429, INVALID_DATA...) au lieu d'un silence
+        data_issues.append(
+            f"{tf} ({0 if frame is None else len(frame)} barres"
+            + (f" — {reason}" if reason else "") + ")"
+        )
 
     return {
         "ticker": ticker,
@@ -394,6 +429,7 @@ def analyze_asset(
         "alignment": alignment,
         "zone": zone.label,
         "zone_ref": zone.ref,
+        "zone_via_d1": zone.via_d1(is_bull),
         "score": scored.score,
         "grade": scored.grade,
         "score_detail": scored.describe(),
