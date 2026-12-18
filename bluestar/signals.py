@@ -34,7 +34,7 @@ def tf_trend(df: pd.DataFrame | None) -> int:
     1. close vs EMA50   2. EMA21 vs EMA50   3. EMA9 vs EMA21
     4. RSI14 vs 50      5. MACD(12,26) vs signal(9)
     """
-    if not is_valid_df(df, MIN_TREND_BARS):
+    if df is None or not is_valid_df(df, MIN_TREND_BARS):
         return 0
     close = df["close"]
     ema9, ema21, ema50 = ema(close, 9), ema(close, 21), ema(close, 50)

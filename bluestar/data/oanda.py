@@ -47,7 +47,7 @@ class AuthenticationError(RuntimeError):
 
 
 def is_access_refusal(error: str | None) -> bool:
-    return bool(error) and error.startswith((TOKEN_INVALID, ACCESS_DENIED))
+    return error is not None and error.startswith((TOKEN_INVALID, ACCESS_DENIED))
 
 
 # Erreurs potentiellement transitoires : valent une seconde passe. Pas les erreurs définitives
@@ -59,7 +59,7 @@ _RETRYABLE = (
 
 
 def is_retryable(error: str | None) -> bool:
-    return bool(error) and error.startswith(_RETRYABLE)
+    return error is not None and error.startswith(_RETRYABLE)
 
 
 # Pannes LOCALES : aucune réponse HTTP n'a été reçue. Elles ne peuvent pas
@@ -68,7 +68,7 @@ _LOCAL_FAILURES = ("TIMEOUT", "NETWORK_ERROR", "EXCEPTION")
 
 
 def is_local_failure(error: str | None) -> bool:
-    return bool(error) and error.startswith(_LOCAL_FAILURES)
+    return error is not None and error.startswith(_LOCAL_FAILURES)
 
 
 def is_server_answer(error: str | None) -> bool:

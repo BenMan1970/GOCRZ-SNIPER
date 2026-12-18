@@ -33,7 +33,11 @@ from .config import (
     STRENGTH_PAIRS,
 )
 from .data.oanda import (
-    AuthenticationError, CandleSource, is_access_refusal, is_retryable, is_server_answer,
+    AuthenticationError,
+    CandleSource,
+    is_access_refusal,
+    is_retryable,
+    is_server_answer,
 )
 from .indicators import QuantEngine, compute_adr, compute_adr_consumed, is_valid_df
 from .levels import classify_zone, midnight_open
@@ -88,7 +92,7 @@ def _validate_frame(
     df: pd.DataFrame | None, now: datetime
 ) -> tuple[pd.DataFrame | None, str | None]:
     """Contrat d'ingestion : une bougie invalide devient un motif typé, jamais un vote neutre."""
-    if not is_valid_df(df):
+    if df is None or not is_valid_df(df):
         return None, "INVALID_DATA: aucune bougie complète"
     missing = [c for c in _OHLC if c not in df.columns]
     if missing:
@@ -110,8 +114,8 @@ def _validate_frame(
         return None, "INVALID_DATA: valeurs non numériques"
     if not np.isfinite(values).all():
         return None, "INVALID_DATA: NaN ou valeur infinie"
-    o, h, l, c = (values[:, i] for i in range(4))
-    if (h < l).any() or (h < np.maximum(o, c)).any() or (l > np.minimum(o, c)).any():
+    o, hi, lo, c = (values[:, i] for i in range(4))
+    if (hi < lo).any() or (hi < np.maximum(o, c)).any() or (lo > np.minimum(o, c)).any():
         return None, "INVALID_DATA: OHLC incohérent"
     return df, None
 
@@ -283,6 +287,7 @@ def analyze_asset(
     for gran, df in (("M15", df_m15), ("D", df_d)):
         if df is None:
             return None, f"FETCH_{gran}: {fetch_errors.get(gran, 'données absentes')}"
+    assert df_m15 is not None and df_d is not None  # vérifié ci-dessus ; garde de typage
 
     if is_weekend_closed(now):
         return None, "MARKET_CLOSED: marché fermé (vendredi 17h -> dimanche 17h NY)"
