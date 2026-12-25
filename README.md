@@ -67,5 +67,7 @@ Les résultats persistent : changer un filtre ne relance pas de scan.
 
 ## Limites connues
 
-- Jours fériés non modélisés (un marché fermé hors week-end apparaît « DONNÉES PÉRIMÉES »).
+- Fériés et pauses : seuls ceux décrits dans `config.SESSIONS` / `SESSION_EXCEPTIONS` affichent
+  « MARCHÉ FERMÉ » (publiés par OANDA jusqu'au 18/01/2027, à compléter). Toute autre fermeture
+  apparaît « DONNÉES PÉRIMÉES ».
 - Les seuils de grade sont à recalibrer sur vos scans réels (journaliser le Debug quelques jours).

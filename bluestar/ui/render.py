@@ -373,7 +373,7 @@ def kpi_html(df: pd.DataFrame) -> str:
         ("WATCHLIST", int(active["grade"].isin(["B+", "B"]).sum()), "#91a4bf", ICON_CLOCK),
         ("LONG ACTIFS", int(active["is_bull"].sum()), "#34d399", icon_arrow(True, 12)),
         ("SHORT ACTIFS", int((~active["is_bull"]).sum()), "#fb7185", icon_arrow(False, 12)),
-        ("ADX 3/3", int((df["adx_strong"] == 3).sum()), "#38bdf8", ICON_BOLT),
+        ("ADX 3/3", int((active["adx_strong"] == 3).sum()), "#38bdf8", ICON_BOLT),
     ]
     cards = "".join(
         f'<div class="kpi{"" if v else " kpi-dim"}" style="--acc:{c}">'

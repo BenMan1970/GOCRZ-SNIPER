@@ -7,7 +7,11 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from .config import ZONE_EXTREMES_OVERRIDE_REF, ZONE_FAVORABLE_MODE
+from .config import (
+    WEEK_OPEN_GAP_BY_ASSET_MIN,
+    ZONE_EXTREMES_OVERRIDE_REF,
+    ZONE_FAVORABLE_MODE,
+)
 from .indicators import is_valid_df
 from .timeutil import midnight_ny, trading_week_start
 
@@ -25,7 +29,7 @@ def midnight_open(df_m15: pd.DataFrame, now: datetime) -> float | None:
     return float(df_m15.loc[target, "open"])
 
 
-def weekly_open(df_m15: pd.DataFrame, now: datetime) -> float | None:
+def weekly_open(df_m15: pd.DataFrame, now: datetime, ticker: str | None = None) -> float | None:
     """Open de la 1re bougie M15 après dimanche 17:00 NY (ouverture hebdomadaire).
 
     Calculée depuis le M15 : disponible dès l'ouverture de la semaine, alors que
@@ -35,7 +39,9 @@ def weekly_open(df_m15: pd.DataFrame, now: datetime) -> float | None:
         return None
     start = pd.Timestamp(trading_week_start(now))
     bars = df_m15[df_m15.index >= start]
-    if bars.empty or bars.index[0] - start > _WEEK_OPEN_GAP:
+    minutes = WEEK_OPEN_GAP_BY_ASSET_MIN.get(ticker)
+    max_gap = _WEEK_OPEN_GAP if minutes is None else timedelta(minutes=minutes)
+    if bars.empty or bars.index[0] - start > max_gap:
         return None
     return float(bars["open"].iloc[0])
 

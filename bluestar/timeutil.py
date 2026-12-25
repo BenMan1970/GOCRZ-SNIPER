@@ -7,7 +7,14 @@ from datetime import datetime, time, timedelta
 import pytz
 
 from .clock import Clock
-from .config import KILLZONES_NY_LOCAL, KILLZONES_UTC_FIXED, NY_TZ
+from .config import (
+    KILLZONES_NY_LOCAL,
+    KILLZONES_UTC_FIXED,
+    NY_TZ,
+    SESSION_EXCEPTIONS,
+    SESSION_GROUP,
+    SESSIONS,
+)
 
 _NY = pytz.timezone(NY_TZ)
 _UTC = pytz.UTC
@@ -75,3 +82,28 @@ def is_weekend_closed(now: datetime) -> bool:
     minutes = ny.hour * 60 + ny.minute
     wd = ny.weekday()
     return wd == 5 or (wd == 4 and minutes >= 17 * 60) or (wd == 6 and minutes < 17 * 60)
+
+
+def open_minutes_between(ticker: str, start: datetime, end: datetime) -> float | None:
+    """Minutes de séance de `ticker` entre `start` et `end` (None : instrument inconnu)."""
+    group = SESSION_GROUP.get(ticker)
+    if group is None:
+        return None
+    (open_zone, open_h, open_m), (close_zone, close_h, close_m) = SESSIONS[group]
+    open_tz, close_tz = pytz.timezone(open_zone), pytz.timezone(close_zone)
+    exceptions = SESSION_EXCEPTIONS.get(group, {})
+    overnight = open_zone == close_zone and (open_h, open_m) >= (close_h, close_m)
+    start, end = _aware_utc(start), _aware_utc(end)
+    day = start.astimezone(close_tz).date()
+    last = end.astimezone(close_tz).date() + timedelta(days=1)  # séance commencée la veille
+    total = 0.0
+    while day <= last:
+        closed_all_day = day in exceptions and exceptions[day] is None
+        if day.weekday() < 5 and not closed_all_day:
+            hour, minute = exceptions.get(day) or (close_h, close_m)
+            first = day - timedelta(days=1) if overnight else day
+            opened = open_tz.localize(datetime(first.year, first.month, first.day, open_h, open_m))
+            closed = close_tz.localize(datetime(day.year, day.month, day.day, hour, minute))
+            total += max(0.0, (min(end, closed) - max(start, opened)).total_seconds() / 60.0)
+        day += timedelta(days=1)
+    return total

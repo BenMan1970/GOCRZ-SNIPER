@@ -121,7 +121,8 @@ def _structure(high: pd.Series, low: pd.Series, price: float) -> str:
 
 
 def compute_daily_bias(
-    df_d: pd.DataFrame, df_m15: pd.DataFrame, price: float, now: datetime
+    df_d: pd.DataFrame, df_m15: pd.DataFrame, price: float, now: datetime,
+    ticker: str | None = None,
 ) -> Bias | None:
     """Biais daily sur 7 votes (max 7). None si l'historique D est insuffisant.
 
@@ -157,7 +158,7 @@ def compute_daily_bias(
         detail["EMA"] = "NEUTRAL"
 
     # 3. Weekly Open (depuis le M15 : dispo dès dimanche soir)
-    wo = weekly_open(df_m15, now)
+    wo = weekly_open(df_m15, now, ticker)
     if wo is None:
         detail["Weekly Open"] = "N/A"
     elif price > wo:
@@ -311,7 +312,7 @@ def hma_state(hma: pd.Series) -> HmaState | None:
     current = colour[-1]
     if np.isnan(current):
         return None
-    other = np.flatnonzero(colour != current)       # NaN != current -> True
+    other = np.flatnonzero((colour != current) & ~np.isnan(colour))   # NaN = pas encore de couleur
     if other.size == 0:
         return HmaState(int(current), None, None)
     # colour[k] est la couleur de la bougie (start + k + 1)

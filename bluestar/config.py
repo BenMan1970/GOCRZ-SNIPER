@@ -6,6 +6,7 @@ de scoring ou de filtrage.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Final
 
 # --------------------------------------------------------------------------- #
@@ -25,9 +26,8 @@ ASSETS: Final[tuple[str, ...]] = (
     "US30_USD", "NAS100_USD", "DE30_EUR",
 )
 
-# NOTE : les pauses quotidiennes des indices CFD ne sont pas modélisées. Une bougie
-# ancienne sur ces actifs est classée DONNÉES PÉRIMÉES (anomalie explicite), jamais
-# supposée être une fermeture normale — aucun calendrier de session n'est inventé.
+# NOTE : les séances et fermetures publiées sont décrites plus bas (SESSIONS). Hors de ces
+# fermetures, une bougie ancienne est classée DONNÉES PÉRIMÉES (anomalie explicite).
 
 DISPLAY_NAMES: Final[dict[str, str]] = {"DE30_EUR": "DE40"}
 
@@ -147,6 +147,47 @@ API_CANDLE_PARAMS: Final[dict[str, str | int]] = {
 # Temps / killzones (bornes demi-ouvertes [début, fin[ )
 # --------------------------------------------------------------------------- #
 NY_TZ: Final[str] = "America/New_York"
+
+# Séances OANDA, datées du jour où elles FERMENT (lundi à vendredi). Chaque borne est
+# (fuseau, heure, minute) ; une ouverture >= clôture dans le même fuseau commence la veille.
+# Sert UNIQUEMENT à nommer une absence de bougie (MARCHÉ FERMÉ au lieu de DONNÉES PÉRIMÉES) :
+# aucun signal n'est produit ni supprimé.
+SESSIONS: Final[dict[str, tuple[tuple[str, int, int], tuple[str, int, int]]]] = {
+    "FX": ((NY_TZ, 17, 0), (NY_TZ, 17, 0)),
+    "US_INDEX": ((NY_TZ, 18, 0), (NY_TZ, 17, 0)),
+    "METAL": ((NY_TZ, 18, 0), (NY_TZ, 17, 0)),
+    # DE30 ouvre à 00:15 UTC toute l'année : 01:15 Francfort en hiver, 02:15 en été.
+    "DE30": (("UTC", 0, 15), ("Europe/Berlin", 22, 0)),
+}
+SESSION_GROUP: Final[dict[str, str]] = {
+    **dict.fromkeys(STRENGTH_PAIRS, "FX"),
+    "XAU_USD": "METAL",
+    "US30_USD": "US_INDEX",
+    "NAS100_USD": "US_INDEX",
+    "DE30_EUR": "DE30",
+}
+# Exceptions publiées par OANDA (« Holiday trading hours ») : None = fermé toute la séance,
+# (h, m) = clôture anticipée dans le fuseau de clôture. À compléter chaque année : une date
+# absente retombe sur DONNÉES PÉRIMÉES.
+SESSION_EXCEPTIONS: Final[dict[str, dict[date, tuple[int, int] | None]]] = {
+    "FX": {date(2026, 12, 25): None, date(2027, 1, 1): None},
+    "US_INDEX": {
+        date(2026, 12, 24): (13, 15), date(2026, 12, 25): None,
+        date(2027, 1, 1): None, date(2027, 1, 18): (13, 0),
+    },
+    "METAL": {
+        date(2026, 12, 24): (13, 45), date(2026, 12, 25): None,
+        date(2027, 1, 1): None, date(2027, 1, 18): (14, 30),
+    },
+    "DE30": {
+        date(2026, 12, 24): None, date(2026, 12, 25): None,
+        date(2026, 12, 31): None, date(2027, 1, 1): None,
+    },
+}
+# Retard toléré (minutes) entre dimanche 17:00 NY et la 1re bougie M15 de la semaine, quand
+# il dépasse les 2 h par défaut. DE30 n'ouvre que le lundi 00:15 UTC = dimanche 19:15 NY
+# (20:15 NY quand les États-Unis sont à l'heure d'été).
+WEEK_OPEN_GAP_BY_ASSET_MIN: Final[dict[str, int]] = {"DE30_EUR": 210}
 
 KILLZONES_NY_LOCAL: Final[dict[str, tuple[tuple[int, int], tuple[int, int]]]] = {
     "London": ((3, 0), (4, 30)),

@@ -31,6 +31,7 @@ from ..config import (
     RATE_BURST,
     RATE_PER_S,
     SCORE_WEIGHTS,
+    STRENGTH_PAIRS,
 )
 from ..data.oanda import AuthenticationError, OandaSource, TokenBucket, redact
 from ..engine import ScanOutput, run_scan
@@ -374,6 +375,13 @@ def main() -> None:
             f"⚠️ Force devise indisponible ({_safe_md(output.strength_error)}) : "
             "le score a été renormalisé sur 90 points pour tous les actifs."
         )
+    missing = getattr(output, "strength_missing", [])   # scan mémorisé avant mise à jour
+    if missing and not output.strength_error:
+        n_total = len(STRENGTH_PAIRS)
+        st.warning(
+            f"⚠️ Force devise calculée sur {n_total - len(missing)}/{n_total} paires — "
+            f"sans H1 exploitable : {' · '.join(missing)}"
+        )
     scanned_at: datetime = scan["at"]
     now = clock.now(UTC)
     age_min = (now - scanned_at).total_seconds() / 60.0
@@ -384,7 +392,7 @@ def main() -> None:
         )
 
     safe_rejects = [(t, redact(r, token)) for t, r in output.rejects]
-    status_rows = _status_rows(ASSETS, output, now, token)
+    status_rows = _status_rows(ASSETS, output, scanned_at, token)  # statut figé à l'heure du scan
 
     if show_debug:
         with st.expander(f"🐛 Debug — {len(safe_rejects)} rejetés en {scan['elapsed']}s", expanded=True):

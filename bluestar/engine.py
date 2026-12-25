@@ -51,7 +51,7 @@ from .signals import (
     hma_state,
     strength_delta,
 )
-from .timeutil import is_weekend_closed, killzone_at
+from .timeutil import is_weekend_closed, killzone_at, open_minutes_between
 
 logger = logging.getLogger(LOGGER_NAME)
 
@@ -77,6 +77,7 @@ class ScanOutput:
     rejects: list[tuple[str, str]] = field(default_factory=list)
     strength: dict[str, float] = field(default_factory=dict)
     strength_error: str = ""      # dégradation globale de la force devise, explicitement visible
+    strength_missing: list[str] = field(default_factory=list)   # paires sans H1 exploitable
 
 
 # --------------------------------------------------------------------------- #
@@ -294,10 +295,21 @@ def analyze_asset(
 
     age_min = (now - df_m15.index[-1]).total_seconds() / 60.0
     if age_min > STALENESS_LIMIT_MIN:
+        # Aucun signal dans les deux cas ; seul le motif change. Fermeture = moins de 30 min de
+        # séance écoulées depuis la clôture de la dernière bougie ET marché pas ouvert en continu
+        # depuis 15 min (sinon une bougie complète devrait exister : le flux est bien en panne).
+        silent = open_minutes_between(ticker, df_m15.index[-1] + _M15, now)
+        recent = open_minutes_between(ticker, now - _M15, now)
+        bar_min = _M15.total_seconds() / 60.0
+        if silent is not None and silent <= STALENESS_LIMIT_MIN - bar_min and recent < bar_min:
+            return None, (
+                "MARKET_CLOSED: hors séance (jour férié ou pause quotidienne) — "
+                f"dernière bougie M15 il y a {age_min:.0f} min"
+            )
         return None, f"STALE_DATA: dernière bougie M15 il y a {age_min:.0f} min"
 
     price = float(df_m15["close"].iloc[-1])
-    bias = compute_daily_bias(df_d, df_m15, price, now)
+    bias = compute_daily_bias(df_d, df_m15, price, now, ticker)
     if bias is None:
         return None, f"INSUFFICIENT_DATA: D = {len(df_d)} barres (< {MIN_BIAS_BARS})"
 
@@ -481,6 +493,9 @@ def run_scan(
         strength, strength_error = {}, f"EXCEPTION: {type(exc).__name__}: {exc}"
 
     out = ScanOutput(strength=strength, strength_error=strength_error)
+    out.strength_missing = [
+        p for p in STRENGTH_PAIRS if not is_valid_df(frames.get(p, {}).get("H1"), MIN_TREND_BARS)
+    ]
     for i, ticker in enumerate(assets, start=1):
         try:
             signal, reason = analyze_asset(
